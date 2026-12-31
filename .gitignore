@@ -1,0 +1,16 @@
+# Compiled Java output
+build/
+*.class
+
+# Private RSA keys (generate locally via: java -cp build secureim.NetSec keys)
+keys/private/
+*.key
+
+# Runtime logs
+*.log
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

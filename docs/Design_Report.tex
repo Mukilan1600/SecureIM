@@ -1,0 +1,876 @@
+\documentclass[11pt]{article}
+
+\usepackage{float}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+
+\tikzset{
+    entity/.style={
+        draw,
+        rounded corners,
+        align=center,
+        minimum width=28mm,
+        minimum height=10mm
+    },
+    component/.style={
+        draw,
+        rounded corners,
+        align=center,
+        text width=36mm,
+        minimum height=15mm
+    },
+    protocol arrow/.style={
+        -{Latex[length=2mm]},
+        thick
+    },
+    message/.style={
+        font=\scriptsize,
+        align=center,
+        fill=white,
+        inner sep=2pt
+    },
+    state/.style={
+        draw,
+        rounded corners,
+        align=center,
+        minimum width=27mm,
+        minimum height=10mm
+    }
+}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+\setlist{itemsep=3pt}
+
+\title{
+    Secure Instant Messaging with Moving-Target Defense\\
+    \large CS 6349 -- Network Security\\
+    Design Report
+}
+\author{Mukilan Ilanangai Kathalingam}
+\date{October 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{System Overview and Application Behavior}
+
+\subsection{Purpose and Scope}
+
+This project will implement a secure instant messaging application
+in Java using socket-based communication and a command-line
+interface. A central server will authenticate users, maintain
+availability information, and coordinate chat establishment.
+After the server approves a chat, the two clients will establish
+session security information with each other and exchange short
+text messages directly.
+
+Each chat will involve exactly two users, and each user may
+participate in at most one chat at a time. Different pairs of
+users may communicate concurrently. File transfer, audio, video,
+and graphical interfaces are outside the application scope.
+
+The application will also support Moving-Target Defense (MTD).
+An active client will be able to change its listening port while
+preserving the same logical conversation. Endpoint activity will
+influence migration decisions, and the migration procedure will
+limit unnecessary disclosure of the successor endpoint.
+
+\subsection{Entities and Responsibilities}
+
+\begin{description}[style=nextline, leftmargin=0pt]
+    \item[Server]
+    Authenticates users, tracks their availability, coordinates
+    chat requests and acceptance, and assigns a session identifier
+    to each approved chat. The server does not relay chat messages
+    or generate, distribute, or need to know the shared secret
+    used for direct communication.
+
+    \item[Client]
+    Represents a user, accepts command-line input, communicates
+    with the server, and establishes direct communication with
+    an intended peer. Each client maintains the security and
+    protocol state required for its active session.
+
+    \item[Migration controller]
+    A component within each client that monitors activity at the
+    exposed endpoint and coordinates migration to another port.
+    Migration must preserve the conversation's security and
+    message state.
+\end{description}
+
+\subsection{Normal Chat Workflow}
+
+The following workflow describes a successful conversation
+between two users, Alice and Bob:
+
+\begin{enumerate}
+    \item Alice and Bob connect to the server and authenticate.
+    After successful authentication, the server marks them as
+    available.
+
+    \item Alice requests the available-user list and selects Bob
+    as her intended peer.
+
+    \item The server checks that both users are available,
+    reserves them for the pending request, and forwards the
+    invitation to Bob.
+
+    \item Bob explicitly accepts the invitation. The server
+    approves the chat and provides both clients with the same
+    session identifier and the information required to establish
+    direct communication.
+
+    \item Alice's and Bob's clients establish a direct connection,
+    verify the intended peer, and establish temporary shared
+    security information bound to their logical session.
+
+    \item The clients exchange protected text messages directly.
+    The server remains outside the chat-message path.
+
+    \item When the conversation ends, the clients release the
+    session resources and notify the server. The server marks
+    connected users as available again.
+\end{enumerate}
+
+If Bob declines or the invitation expires, the pending request
+will be cancelled and both connected users will return to the
+available state. Detailed timeout, disconnect, and failure
+handling will be specified in the protocol-state design.
+
+\subsection{Logical Session and Network Endpoint}
+
+A logical chat session is identified independently of its current
+network connection. Changing a client's port may require a new
+socket connection, but it must not create a new conversation or
+reset the session's security and message state.
+
+% Develop these sections after making the relevant design decisions:
+%
+% \section{Trust Assumptions and Initial Credentials}
+% \section{Client--Server Authentication and Protection}
+% \section{User Discovery and Chat Coordination}
+% \section{Direct Session Establishment}
+% \section{Message Protection and Protocol State}
+% \section{Endpoint Migration}
+% \section{Risk-Responsive Migration and Reduced Tracking}
+% \section{Attack Analysis and Planned Validation}
+
+\section{Architecture and Application Flow}
+
+\subsection{System Architecture}
+
+Figure~\ref{fig:architecture} separates server coordination
+from direct client-to-client communication. Each connection
+crosses an untrusted network. Legitimate hosts and their
+protected local state are assumed to remain uncompromised.
+
+\begin{figure}[H]
+\centering
+
+\begin{tikzpicture}[
+    host/.style={
+        draw,
+        rounded corners,
+        align=center,
+        text width=36mm,
+        minimum height=20mm,
+        inner sep=4mm,
+        fill=white
+    },
+    connection/.style={
+        {Latex[length=2mm]}-{Latex[length=2mm]},
+        thick
+    },
+    link label/.style={
+        font=\small,
+        align=center,
+        text width=27mm,
+        fill=white,
+        inner sep=3pt
+    }
+]
+
+% Application components
+\node[host] (server) at (0,0) {
+    \textbf{Server}\\
+    Authentication\\
+    Availability\\
+    Chat coordination
+};
+
+\node[host] (alice) at (-3.8,-5) {
+    \textbf{Alice's client}\\
+    User interface\\
+    Session security\\
+    Migration controller
+};
+
+\node[host] (bob) at (3.8,-5) {
+    \textbf{Bob's client}\\
+    User interface\\
+    Session security\\
+    Migration controller
+};
+
+% Host boundaries
+\begin{scope}[on background layer]
+    \foreach \component in {server,alice,bob} {
+        \node[
+            draw,
+            dashed,
+            rounded corners,
+            fit=(\component),
+            inner sep=4mm
+        ] {};
+    }
+\end{scope}
+
+% Coordination links: horizontal segment, then vertical segment
+\draw[connection]
+    (server.west) -| (alice.north);
+
+\draw[connection]
+    (server.east) -| (bob.north);
+
+% Labels sit beside the vertical segments
+\node[
+    link label,
+    anchor=west
+] at (-3.6,-2.4) {
+    Protected\\
+    authentication\\
+    and coordination
+};
+
+\node[
+    link label,
+    anchor=east
+] at (3.6,-2.4) {
+    Protected\\
+    authentication\\
+    and coordination
+};
+
+% Direct client-to-client connection
+\draw[connection]
+    (alice.east) --
+    node[
+        link label,
+        text width=29mm,
+        above=5pt
+    ] {
+        Direct session\\
+        establishment
+    }
+    node[
+        link label,
+        text width=29mm,
+        below=5pt
+    ] {
+        Protected chat\\
+        and migration\\
+        control
+    }
+    (bob.west);
+
+\end{tikzpicture}
+
+\caption{System architecture. Dashed outlines represent
+legitimate host boundaries. All links cross an untrusted
+network. The server coordinates chat setup but does not
+relay chat messages or hold the direct chat's shared secret.}
+\label{fig:architecture}
+
+\end{figure}
+
+
+\subsection{Discovery and Chat Setup}
+
+Protocol~\ref{fig:chat-setup} shows the successful application
+workflow. Both clients have already authenticated and have
+protected client--server channels available. Authentication
+and channel establishment are specified in Section~\ref{sec:cs-auth}.
+
+The server reserves both users while the invitation is pending.
+It approves the session only after Bob accepts. A rejection or
+invitation timeout releases the reservation. The diagram shows
+the messages; these local server checks occur between the request,
+invitation, acceptance, and approval messages.
+
+\begin{figure}[H]
+\centering
+\renewcommand{\figurename}{Protocol}
+\begin{tikzpicture}[
+    route/.style={-{Latex[length=2mm]},thick},
+    route text/.style={font=\scriptsize,align=center,
+                      above=3pt,text width=43mm}
+]
+    \foreach \x/\name in {0/Alice,5/Server,10/Bob} {
+        \draw (\x,0) rectangle (\x+0.35,-10.4);
+        \node[rotate=90] at (\x+0.175,-5.2) {\name};
+    }
+
+    \draw[route] (0.35,-0.8) --
+        node[route text] {Request available users} (5,-0.8);
+    \draw[route] (5,-1.7) --
+        node[route text] {Available-user list} (0.35,-1.7);
+    \draw[route] (0.35,-2.6) --
+        node[route text] {Request chat with Bob} (5,-2.6);
+    \draw[route] (5.35,-3.5) --
+        node[route text] {Invitation from Alice} (10,-3.5);
+    \draw[route] (10,-4.4) --
+        node[route text] {Accept invitation} (5.35,-4.4);
+    \draw[route] (5,-5.5) --
+        node[route text] {Approval: session ID, peer,\\connection information}
+        (0.35,-5.5);
+    \draw[route] (5.35,-6.6) --
+        node[route text] {Approval: session ID, peer,\\connection information}
+        (10,-6.6);
+
+    % This is a phase boundary, not an unspecified wire message.
+    \node[fill=white,align=center,text width=108mm,font=\small,
+          inner sep=4pt] at (5.175,-7.6) {
+        Direct session establishment (separate protocol)
+    };
+
+    \draw[route] (0.35,-8.7) --
+        node[route text,text width=70mm,fill=white,inner sep=2pt]
+        {Protected chat message} (10,-8.7);
+    \draw[route] (10,-9.7) --
+        node[route text,text width=70mm,fill=white,inner sep=2pt]
+        {Protected chat reply} (0.35,-9.7);
+\end{tikzpicture}
+\caption{Successful discovery and chat setup. Alice--server and
+Bob--server messages use their respective protected channels.
+The approval messages identify the same logical chat session.}
+\label{fig:chat-setup}
+\end{figure}
+
+
+\subsection{Application Session States}
+
+Figure~\ref{fig:session-states} defines the proposed application
+states after login. The server coordinates reservations and
+availability, while each client tracks its own progress through
+session establishment and communication.
+
+Migration is a subprocedure of an active chat. It must preserve
+the logical session rather than return the user to the available
+state.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=15mm]
+    \node[state] (available) {Available};
+    \node[state,below=of available] (pending) {Pending};
+    \node[state,below=of pending] (establishing) {Establishing};
+    \node[state,below=of establishing] (chatting) {Chatting};
+    \node[state,right=38mm of chatting] (migrating) {Migrating};
+
+    \draw[protocol arrow] (available) --
+        node[message,right=3pt] {Request reserved} (pending);
+    \draw[protocol arrow] (pending) --
+        node[message,right=3pt] {Peer accepts; server approves}
+        (establishing);
+    \draw[protocol arrow] (establishing) --
+        node[message,right=3pt] {Session security established}
+        (chatting);
+    \draw[protocol arrow] (chatting.east) --
+        node[message,above=3pt] {Migration begins} (migrating.west);
+    \draw[protocol arrow] (migrating.south) -- ++(0,-1.1) -|
+        node[message,pos=0.25,below=3pt] {Handover succeeds}
+        (chatting.south);
+\end{tikzpicture}
+\caption{Main application states. Successful migration preserves
+the same logical session. Return transitions appear in
+Table~\ref{tab:state-returns}.}
+\label{fig:session-states}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{@{}p{25mm}p{79mm}p{25mm}@{}}
+\hline
+\textbf{From} & \textbf{Event and action} & \textbf{To} \\
+\hline
+Pending & Invitation declined or expired; release reservation & Available \\
+Establishing & Setup fails or times out; release reservation & Available \\
+Chatting & Chat ends; clear session and notify server & Available \\
+\hline
+\end{tabular}
+\caption{Return transitions assume a usable authenticated server
+connection. Disconnect handling and migration failure recovery
+will be specified with their corresponding protocols.}
+\label{tab:state-returns}
+\end{table}
+
+\section{Trust Assumptions and Initial Credentials}
+
+\subsection{Threat Model}
+
+The network is untrusted. An attacker may observe and record
+traffic, modify messages, inject fabricated messages, replay
+previous exchanges, or initiate connections while claiming
+another user's identity. An attacker may also delay or drop
+traffic and direct unwanted connection or protocol traffic
+toward a known client endpoint.
+
+The design must detect unauthorized communication and prevent
+recorded messages from causing an invalid protocol action.
+Availability cannot be guaranteed when an attacker can
+continuously block legitimate traffic.
+
+\subsection{Trust Assumptions}
+
+The design makes the following assumptions:
+
+\begin{enumerate}
+    \item Legitimate client and server hosts are not compromised.
+    An attacker cannot directly read or modify their private
+    credentials or protected local state.
+
+    \item Long-term credentials and trusted public-key mappings
+    are provisioned before execution. A public key received
+    from an unverified network message does not replace a
+    provisioned identity-to-key mapping.
+
+    \item The server is trusted to authenticate users, maintain
+    availability, and coordinate chat setup correctly.
+    Server authentication is not required by the project.
+    This design nevertheless includes a provisioned server RSA
+    signing key to protect its contribution to channel establishment.
+    Clients verify this signature using the trusted server public key.
+
+    \item Clients establish their direct chat secret independently.
+    The server does not generate, distribute, or need to know
+    that secret.
+
+    \item Configured successor endpoints are reachable.
+    Routing changes, NAT traversal, and Internet-wide mobility
+    are outside scope.
+
+    \item MTD addresses unwanted traffic directed at an
+    application endpoint. It does not protect against attacks
+    that saturate the entire host or upstream network link.
+    Global traffic analysis is also outside scope.
+\end{enumerate}
+
+\subsection{Long-Term Credentials}
+
+Each user is provisioned with an RSA public/private key pair.
+The private key remains on that user's client host. The server
+and legitimate clients receive a trusted directory mapping
+registered usernames to their RSA public keys.
+
+The server has its own long-term RSA signing key pair, separate
+from all user key pairs. Its private key remains on the server,
+and its trusted public key is provisioned on every client.
+No certificates or certificate authority are required. These
+long-term signing keys are distinct from temporary DH values
+and the shared keys derived for each connection.
+
+RSA will be used for digital signatures that demonstrate
+possession of a user's private key and bind identity to
+security-relevant protocol information. RSA will not be used
+to encrypt application messages or transport a session secret.
+
+Possession of a public key alone does not authenticate a user.
+A receiver must verify evidence produced using the corresponding
+private key and check that the evidence belongs to the current
+protocol exchange.
+
+\subsection{Information Available Before Execution}
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.35}
+
+\begin{tabular}{@{}p{26mm}p{110mm}@{}}
+\hline
+\textbf{Entity} & \textbf{Initial information} \\
+\hline
+
+Server &
+Its own RSA signing key pair; registered usernames and their
+trusted RSA public keys; configured listening address and port;
+protocol configuration.
+\\
+
+Each client &
+Its username and RSA private/public key pair; trusted mappings
+of registered usernames to RSA public keys; the server's trusted
+RSA public key and configured address and port; permitted local migration ports;
+protocol configuration.
+\\
+
+All participants &
+Agreed message encoding, protocol version, and validated
+Diffie--Hellman group parameters.
+\\
+
+\hline
+\end{tabular}
+
+\caption{Information provisioned before execution.
+Public keys and group parameters need integrity protection
+during provisioning, but do not require secrecy.}
+\label{tab:initial-information}
+\end{table}
+
+The server's RSA key pair is an optional addition to the project
+requirements. It signs handshake information; it does not encrypt
+application messages or transport shared secrets. Temporary
+client--server channel secrets are distinct from those established
+for direct client-to-client chats.
+
+\subsection{Temporary Security State}
+
+Long-term identity credentials are separate from temporary
+channel and chat security information. Each new protected
+association will establish its own temporary security state.
+
+This state will include the relevant identities, association
+or session identifier, derived protection keys, and message
+freshness information. Direct chat state will also track the
+current endpoint and migration progress.
+
+Changing a port must not reset the logical session or its
+replay protection. When a session terminates, its temporary
+keys are discarded and its identifier is no longer accepted
+for active communication.
+
+\section{Client--Server Authentication and Channel Establishment}
+\label{sec:cs-auth}
+
+Alice must prove her identity before the server lets her discover
+users or request a chat. Alice and the server also need temporary
+shared keys to protect those later messages. Our exchange combines
+RSA signatures for authentication with Diffie--Hellman for key
+establishment.
+
+The presentation follows the signature notation and compact
+message diagrams used in the course textbook, especially
+Protocols 11-6 and 11-18~\cite{network-security}. The messages below
+are our proposed application protocol, with additional binding to
+the current connection. DH on this path and the server signature
+are design choices; they are not explicit project requirements.
+
+\subsection{Before the Exchange}
+
+Alice has her RSA private key and the trusted server public key.
+The server has its own RSA private key and Alice's registered
+public key. Both know the protocol version and DH group.
+
+Alice chooses a temporary private DH value $a$ and sends only its
+public counterpart $X=g^a \bmod p$. The server similarly chooses
+$b$ and sends $Y=g^b \bmod p$. The private values are never sent.
+Each side also contributes a fresh nonce for this attempt.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{32mm}p{100mm}@{}}
+\hline
+\textbf{Notation} & \textbf{Meaning} \\
+\hline
+$U,S$ & Alice's username and the configured server identity \\
+$N_C,N_S$ & Fresh values contributed by Alice and the server \\
+$CID$ & Identifier assigned by the server to this connection \\
+$X,Y$ & Alice's and the server's temporary DH public values \\
+$[T]_{\mathrm{Alice}}$ & Alice's RSA signature on the client-labelled record $T$ \\
+$[T]_{\mathrm{Server}}$ & Server's RSA signature on the server-labelled record $T$ \\
+$F_C,F_S$ & Client and server keyed confirmation tags \\
+\hline
+\end{tabular}
+\caption{Notation for the authentication exchange.}
+\label{tab:auth-notation}
+\end{table}
+
+Here $T$ is the complete record of this attempt: a protocol-purpose
+tag, version, DH group, both identities, $CID$, both nonces, and
+both DH public values. Both sides construct it in the same fixed
+encoding. The different signature labels prevent a client proof
+from being mistaken for a server proof. Exact encodings and tag
+formulas appear in Appendices~\ref{app:notation}--\ref{app:keys}.
+
+\subsection{The Protocol}
+
+Read Protocol~\ref{fig:cs-authentication} from top to bottom.
+Only transmitted information appears on the arrows. Calculations
+and receiver checks are explained immediately afterward.
+
+\begin{figure}[H]
+\centering
+\renewcommand{\figurename}{Protocol}
+\begin{tikzpicture}[
+    >=Latex,
+    proof arrow/.style={-{Latex[length=2.8mm]},thick},
+    proof text/.style={font=\small,align=center,above=4pt}
+]
+    % Participant bars, following the course textbook's layout.
+    \draw (0,0) rectangle (0.45,-5.2);
+    \draw (9,0) rectangle (9.45,-5.2);
+    \node[rotate=90] at (0.225,-2.6) {Alice's client};
+    \node[rotate=90] at (9.225,-2.6) {Server};
+
+    \draw[proof arrow] (0.45,-0.9) --
+        node[proof text] {$v,\ G,\ U,\ N_C,\ X$}
+        (9,-0.9);
+
+    \draw[proof arrow] (9,-2.0) --
+        node[proof text] {$CID,\ N_S,\ Y,\ [T]_{\mathrm{Server}}$}
+        (0.45,-2.0);
+
+    \draw[proof arrow] (0.45,-3.1) --
+        node[proof text] {$CID,\ [T]_{\mathrm{Alice}},\ F_C$}
+        (9,-3.1);
+
+    \draw[proof arrow] (9,-4.2) --
+        node[proof text] {$CID,\ F_S$}
+        (0.45,-4.2);
+
+    \foreach \y/\n in {-0.9/1,-2.0/2,-3.1/3,-4.2/4} {
+        \node[anchor=west,font=\small] at (9.65,\y) {message \n};
+    }
+\end{tikzpicture}
+\caption{Authenticating Alice and establishing temporary
+client--server keys.}
+\label{fig:cs-authentication}
+\end{figure}
+
+\begin{enumerate}[leftmargin=*,label=\textbf{Message \arabic*.}]
+    \item Alice identifies herself and supplies her fresh nonce
+    and public DH value. The server checks that the username is
+    registered and that the version, group, and public value
+    are acceptable. It does not grant application access yet.
+
+    \item The server creates a pending $CID$, its fresh nonce,
+    and its DH public value. It signs the complete record $T$.
+    Alice validates the public value and checks the signature
+    with the provisioned server public key before continuing.
+
+    \item Alice signs $T$ with her private key. She also computes
+    the DH secret and sends $F_C$, proving possession of the
+    derived keys. The server verifies her signature using the
+    public key registered for $U$, computes the secret itself,
+    and checks $F_C$. Both checks must succeed for authentication.
+
+    \item The server consumes the pending challenge and sends
+    $F_S$, proving that it derived the same keys. Alice verifies
+    this tag before sending application requests.
+\end{enumerate}
+
+The shared DH secret is
+\[
+    Z=Y^a \bmod p=X^b \bmod p.
+\]
+Neither side transmits $Z$. Both derive separate keys from $Z$
+and the record $T$: confirmation keys and separate confidentiality
+and integrity keys for each direction. The two confirmation tags
+cover $T$ and both signatures, and use different keys and labels.
+They cannot be substituted for one another.
+
+\subsection{Why the Exchange Works}
+
+\paragraph{Authentication.}
+The server verifies $[T]_{\mathrm{Alice}}$ with Alice's registered
+public key. An impostor who merely claims her name cannot produce
+this signature. Including both DH public values in $T$ ties her
+identity to the keys for this particular channel.
+
+\paragraph{Freshness.}
+The nonces and $CID$ bind the proof to a current pending attempt.
+A signature recorded during an earlier exchange does not match
+the new record. The server accepts a pending proof only once.
+
+\paragraph{Modification and reflection.}
+Changing an identity, nonce, identifier, or DH public value changes
+the signed record. Verification fails. Different client and server
+signature labels and confirmation keys distinguish the two roles.
+
+\paragraph{Connection state and failure.}
+Each pending record belongs to one connection and has a timeout.
+Unexpected, malformed, oversized, repeated, or out-of-order
+messages are rejected. Signature or tag failure, timeout, or
+disconnect ends the attempt and clears its temporary state.
+Pending attempts and handshake durations are bounded.
+
+The server enables application access only after verifying
+message 3. Alice sends requests only after verifying message 4.
+All later requests must use the channel's protection keys;
+successfully authenticating a socket does not protect later
+plaintext messages. Public-value validation is specified in
+Appendix~\ref{app:checks}. The protected message format will be
+specified in the next design phase.
+
+% Add the remaining main-report sections here, before references
+% and appendices, as their protocols are designed.
+
+\begin{thebibliography}{9}
+\bibitem{network-security}
+Charlie Kaufman, Radia Perlman, Mike Speciner, and Ray Perlner.
+\textit{Network Security: Private Communication in a Public World}.
+Third edition. Pearson, 2023.
+Sections 1.4, 11.1.2, and 11.8.
+\end{thebibliography}
+
+\appendix
+\section{Notation and Encoding}
+\label{app:notation}
+
+Let $U$ denote the username, $S$ the configured server identity,
+and $(p,q,g)$ the provisioned Diffie--Hellman group. The group
+uses a safe prime $p=2q+1$ and a generator $g$ of the subgroup
+of order $q$.
+
+The following notation is used:
+
+\begin{description}
+    \item[$a,b$]
+    Temporary private exponents selected by the client and server.
+
+    \item[$X,Y$]
+    Public contributions:
+    $X=g^a \bmod p$ and $Y=g^b \bmod p$.
+
+    \item[$N_C,N_S$]
+    Fresh client and server nonces.
+
+    \item[$CID$]
+    A server-assigned identifier for this client--server
+    association. It is distinct from a direct chat session ID.
+
+    \item[$H$]
+    SHA-256.
+
+    \item[$\operatorname{MAC}_K(M)$]
+    HMAC-SHA-256 over message $M$ using key $K$.
+
+    \item[$\operatorname{Sign}_{sk}(M)$]
+    A standard RSA signature over $M$ using private key $sk$.
+    Signature verification uses the provisioned public key.
+\end{description}
+
+All protocol fields use a canonical encoding $E$: fields have
+a fixed order, variable-length values are length-prefixed,
+and integers have an agreed unsigned representation.
+The implementation does not sign ambiguous string
+concatenations.
+
+The version $v$ and group identifier $G$ are fixed by
+configuration. Unsupported values are rejected rather
+than negotiated down to weaker alternatives.
+
+\section{Exchange Transcript}
+
+The client sends its username, nonce, and public contribution.
+The server checks the username and public contribution, then
+creates its own temporary values and a pending association.
+
+Both participants construct the same transcript:
+
+\[
+T = E(
+  \texttt{CS-HANDSHAKE}, v, G,
+  U, S, CID, N_C, N_S, X, Y
+).
+\]
+
+The main protocol diagram uses $[T]_{\mathrm{Server}}$ for
+$\sigma_S$ and $[T]_{\mathrm{Alice}}$ for $\sigma_U$.
+Thus the square brackets include the role label, rather than
+denoting a signature over unlabelled raw fields.
+
+The server and client sign distinct role-labelled versions:
+
+\begin{align*}
+\sigma_S &=
+  \operatorname{Sign}_{sk_S}
+  \bigl(E(\texttt{SERVER-PROOF},T)\bigr),\\
+\sigma_U &=
+  \operatorname{Sign}_{sk_U}
+  \bigl(E(\texttt{CLIENT-PROOF},T)\bigr).
+\end{align*}
+
+The identity fields bind the exchange to the claimed user and
+configured server. The association identifier and nonces bind
+it to the current attempt. Signing both public contributions
+prevents an attacker from substituting a different contribution
+without invalidating a signature.
+
+\section{Shared Secret and Key Confirmation}
+\label{app:keys}
+
+After validating the peer's public contribution, the participants
+independently compute:
+
+\[
+Z = Y^a \bmod p = X^b \bmod p.
+\]
+
+Neither participant sends $Z$ across the network.
+
+For this proposed design, a master value is derived using:
+
+\[
+PRK =
+\operatorname{MAC}_{H(T)}\bigl(E(Z)\bigr).
+\]
+
+Separate keys are derived using distinct labels:
+
+\[
+K_L =
+\operatorname{MAC}_{PRK}
+\bigl(E(\texttt{CS-KEY},L,H(T))\bigr).
+\]
+
+The labels distinguish client and server confirmation keys,
+client-to-server confidentiality and integrity keys, and
+server-to-client confidentiality and integrity keys.
+No key is reused across these roles.
+
+The confirmation messages cover both signatures:
+
+\begin{align*}
+F_C &=
+\operatorname{MAC}_{K_{C,\mathrm{confirm}}}
+\bigl(E(\texttt{CLIENT-FINISHED},T,\sigma_S,\sigma_U)\bigr),\\
+F_S &=
+\operatorname{MAC}_{K_{S,\mathrm{confirm}}}
+\bigl(E(\texttt{SERVER-FINISHED},T,\sigma_S,\sigma_U)\bigr).
+\end{align*}
+
+These messages demonstrate possession of the derived secret.
+Role-specific keys and labels prevent a confirmation message
+from being reflected back as the opposite party's proof.
+
+
+\section{Diffie--Hellman Public-Value Checks}
+\label{app:checks}
+
+For the configured subgroup described in Appendix~\ref{app:notation},
+each received public value $V$ must satisfy:
+\[
+    2 \leq V \leq p-2,
+    \qquad V^q \bmod p = 1.
+\]
+Only provisioned, validated group parameters are used. A peer
+cannot replace the group through an incoming message. Invalid
+values cause the handshake to fail before key use.
+
+\end{document}

@@ -1,0 +1,234 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+\setlist{itemsep=3pt}
+
+\title{
+    CS 6349: Network Security\\
+    Final Project Report\\
+    \large Secure Instant Messaging with Moving-Target Defense
+}
+\author{Mukilan Ilanangai Kathalingam, DAL846512}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Team Members and Contribution Statement}
+
+This project was completed individually by Mukilan Ilanangai Kathalingam (DAL846512).
+All components were designed, implemented, and tested by the sole author: the client--server
+and direct peer-to-peer protocol design, the Java socket server and CLI client, the cryptographic
+framing and key-provisioning utilities, the Moving-Target Defense (MTD) migration mechanism,
+the live attack scripts, and the final documentation.
+
+\section{Implemented System Overview}
+
+The proof-of-concept (POC) is implemented in Java (tested on JDK~27.0.1, compatible with JDK~17+)
+using only the Java Standard Library and raw TCP sockets. No external libraries and no complete
+secure-transport protocols (such as TLS, SSL, or SSH) are used. The system separates central
+coordination from direct client-to-client messaging: the server authenticates users, tracks
+availability, and coordinates chat setup, while approved peers establish an independent shared
+secret and exchange protected text messages directly without relaying traffic through the server.
+
+\subsection{Source-File Organization}
+
+\begin{table}[h]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{34mm}p{112mm}@{}}
+\toprule
+\textbf{Source File} & \textbf{Responsibility in the Implementation} \\
+\midrule
+\texttt{NetSec.java} &
+Protocol constants, timeouts, 64~KiB frame cap, RFC~3526 Group~14 (2048-bit) safe-prime
+Diffie--Hellman parameters ($p = 2q + 1$, $g = 2$), canonical length-prefixed encoding
+$E(\cdot)$, bounded TCP framing, RSA-2048 signing and verification, HMAC-SHA-256,
+\texttt{java.util.Random} (standard PRNG; no CSPRNG, AES, DES, or ChaCha20), and offline
+key provisioning. \\
+
+\texttt{Channel.java} &
+Encrypt-then-MAC protected message channel with directional sequence counters, strict
+replay/direction/ID checks, key zeroization on close, and atomic socket handover during
+MTD migration. \\
+
+\texttt{IMServer.java} &
+Multi-threaded coordination server implementing Protocol~4 mutual authentication,
+lock-protected atomic user availability and chat reservation state transitions,
+invitation and setup deadlines, protocol debug logging, and clean disconnect recovery. \\
+
+\texttt{IMClient.java} &
+Interactive CLI client implementing Protocol~4 server login, Protocol~5 direct peer
+RSA+DH handshake, Protocol~6 protected messaging, Protocol~7 session release, and
+Protocol~8 MTD port migration (sliding-window risk monitor, scheduled timer, bidirectional
+\texttt{/migrate}, random port pool, and message queueing during handover). \\
+
+\texttt{AttackDemo.java} &
+Standalone live attack tool demonstrating impersonation, authentication replay, ciphertext
+tampering, message replay, frame fabrication, and endpoint flooding. \\
+\bottomrule
+\end{tabular}
+\caption{Source-file organization of the SecureIM implementation.}
+\label{tab:files}
+\end{table}
+
+\section{Security Protocol Implementation}
+
+\subsection{Authentication and Direct Session Establishment}
+
+Both the client--server channel (Protocol~4) and the direct chat session (Protocol~5) use a
+four-message authenticated Diffie--Hellman handshake. Each side validates the peer's DH public
+value by checking $2 \le X \le p - 2$ and $X^q \bmod p = 1$, constructs a canonical transcript
+$T$ binding the protocol version, group identifier, identities, connection or session identifier
+(\texttt{CID} or \texttt{SID}), both fresh 16-byte nonces, and both DH public values, and signs
+$T$ with a distinct role label (\texttt{SERVER-PROOF} / \texttt{CLIENT-PROOF} or
+\texttt{RESPONDER-PROOF} / \texttt{INITIATOR-PROOF}). Both sides confirm possession of the
+derived key via distinct HMAC-SHA-256 confirmation tags before application traffic is permitted.
+
+\subsection{Confidentiality, Integrity, and Freshness}
+
+Every post-handshake message on both communication paths uses \texttt{Channel}. A frame carries
+header $H_m = E(\text{id}, \text{dir}, \text{type}, \text{seq}, N)$, ciphertext
+$C = P \oplus \text{mask}$, and tag $F = \operatorname{MAC}_K(\texttt{TAG}, H_m, C)$.
+The receiver verifies frame bounds, session/connection ID, direction, and the constant-time MAC
+tag \emph{before} decrypting, and enforces strictly monotonic directional sequence numbers
+starting at~0. Invalid tags, fabricated frames, or replayed sequence numbers are rejected
+immediately without advancing the counter and terminate the compromised socket.
+
+\section{Moving-Target Defense Implementation}
+
+When a user (e.g., Bob) accepts a chat invitation, his client binds a random free TCP port from
+his configured local pool and keeps that listener open as the active exposed endpoint while
+chatting. During an active chat, three triggers can initiate Protocol~8 port migration:
+
+\begin{enumerate}
+    \item \textbf{Risk-responsive trigger:} \texttt{IMClient} records unexpected connections
+    and invalid handshake probes arriving at the active listener in a 5-second sliding window.
+    Reaching 20 unexpected connections or 5 invalid handshakes within 5~seconds automatically
+    initiates migration (subject to a 30-second cooldown). Normal chat traffic travels on the
+    established peer socket and does not increment these counters.
+
+    \item \textbf{Scheduled trigger:} A configurable periodic timer (default 120~seconds,
+    configurable via \texttt{--schedule-sec}) initiates proactive migration.
+
+    \item \textbf{Manual trigger:} Typing \texttt{/migrate} on either client (initiator or
+    responder) triggers an immediate migration into that client's configured port pool and
+    retires the previous listening port.
+\end{enumerate}
+
+\subsection{Handover and Reduced Tracking}
+
+To migrate, the moving peer binds a new random free port, pauses outgoing chat sends (queuing
+newly typed messages in a bounded queue), and sends protected \texttt{MOVE(m, newPort)} over the
+existing encrypted chat channel. After the peer responds with \texttt{MOVE\_ACK(m)} and receives
+\texttt{MOVE\_READY(m)}, the peer connects to \texttt{newPort} and sends protected
+\texttt{RESUME(m)} using the existing \texttt{SID}, shared key $K$, and next sequence number.
+Upon verifying \texttt{RESUME(m)} and replying with \texttt{RESUMED(m)}, both peers switch
+\texttt{Channel} to the new socket, immediately close the old chat socket and previous
+\texttt{ServerSocket}, and flush any queued messages. Because the successor port is encrypted
+inside \texttt{MOVE} and the old listener sends zero response bytes to unexpected probes before
+closing, an attacker targeting the old endpoint receives no application-level hint about the new
+port.
+
+\section{Significant Changes from the Design Report}
+
+During implementation and testing, five targeted refinements were made relative to the
+November~7 Design Report:
+
+\begin{enumerate}
+    \item \textbf{Transcript-bound key derivation from the DH secret:} The design report used
+    the raw 2048-bit DH shared value $Z$ directly as key $K$. In the implementation, both peers
+    derive a 32-byte key $K = \operatorname{HMAC-SHA-256}(Z, E(\texttt{SESSION-KEY}, T))$.
+    This uses only the permitted keyed-hash building block, extracts uniform key bits, and
+    cryptographically binds $K$ to the complete handshake transcript.
+
+    \item \textbf{Stronger domain separation in the XOR keystream mask:} Section~6 of the design
+    report defined mask blocks as $B_i = \operatorname{MAC}_K(\texttt{MASK}, N, i)$. The
+    implementation binds each mask block to the session identifier, direction, and sequence
+    counter as well: $B_i = \operatorname{MAC}_K(\texttt{MASK}, \text{id}, \text{dir}, \text{seq}, N, i)$.
+    Because the project restricts randomness to a standard (non-CSPRNG) PRNG, binding the mask
+    to unique directional sequence numbers guarantees that keystream blocks can never repeat
+    across directions or messages even if two nonces were ever to collide.
+
+    \item \textbf{Atomic rejection of concurrent duplicate logins:} The design report did not
+    explicitly specify behavior if a second client attempted to authenticate as an already-online
+    username. \texttt{IMServer} now rejects duplicate logins for active usernames atomically
+    under the server state lock after verifying the client's RSA signature, ensuring forged
+    impersonation attempts against online users still fail signature verification explicitly.
+
+    \item \textbf{Explicit active-listener retention during \texttt{CHATTING}:} To make
+    risk-responsive MTD observable at the exposed application endpoint, the listening client
+    keeps its active \texttt{ServerSocket} open throughout \texttt{CHATTING} (with bounded
+    candidate concurrency of~8 and short 300~ms probe timeouts) so unexpected connection floods
+    and malformed handshakes are accurately counted, then closes the old listener immediately
+    once handover completes.
+
+    \item \textbf{Bidirectional \texttt{/migrate} and demonstration logging controls:} Extended
+    Protocol~8 so \texttt{/migrate} can be invoked from either peer (moving the active listener
+    into that client's configured port pool while retiring the old listener), and added protocol
+    tracing (\texttt{--debug}, \texttt{--log-file}) and live wire-frame hex logging
+    (\texttt{/wire}, \texttt{--debug-wire}) for demonstrations.
+\end{enumerate}
+
+\section{Verification and Attack Testing}
+
+All functional, security, and MTD requirements were verified interactively using the CLI clients
+and the live \texttt{AttackDemo} tool. Table~\ref{tab:tests} summarizes the tested scenarios.
+
+\begin{table}[h]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{34mm}p{52mm}p{58mm}@{}}
+\toprule
+\textbf{Test / Attack Scenario} & \textbf{Method (\texttt{AttackDemo} / CLI)} & \textbf{Observed Result} \\
+\midrule
+Impersonation &
+\texttt{impersonate}: claims \texttt{alice}, signs Message~3 with unregistered \texttt{eve.key}. &
+Server logs RSA signature failure and closes connection before Message~4. \\
+
+Authentication replay &
+\texttt{replay-auth}: replays a captured Message~3 into a fresh handshake. &
+Server detects \texttt{CID}/transcript mismatch and closes connection. \\
+
+Confidentiality &
+\texttt{/wire} and \texttt{--debug-wire} inspection of protected frames. &
+Wire ciphertext contains no readable plaintext; payload is obscured by HMAC keystream. \\
+
+Modification / Tampering &
+\texttt{tamper-msg}: flips 1~bit in ciphertext of a valid protected frame. &
+Server rejects frame (invalid MAC tag) and terminates the channel. \\
+
+Message fabrication &
+\texttt{fabricate-msg}: injects frame with valid header and random 32-byte tag. &
+Server rejects frame (invalid MAC tag) and terminates the channel. \\
+
+Protected message replay &
+\texttt{replay-msg}: transmits an intact valid \texttt{seq=0} frame twice. &
+First succeeds; second rejected (\texttt{got seq=0, expected 1}) and closed. \\
+
+Concurrent independent pairs &
+\texttt{alice}$\leftrightarrow$\texttt{bob} and \texttt{charlie}$\leftrightarrow$\texttt{dave} chatting simultaneously. &
+Distinct \texttt{SID}s, independent direct sockets, clean teardown returns all to \texttt{AVAILABLE}. \\
+
+Normal vs.\ abnormal MTD and reduced tracking &
+Normal chat traffic followed by \texttt{flood} (25 rapid probes) and \texttt{/migrate}. &
+Normal traffic triggers 0~moves; flood and manual triggers migrate to new random ports, preserve \texttt{SID} and monotonic counters, leak 0~bytes on old port, and retire old port (Connection refused). \\
+\bottomrule
+\end{tabular}
+\caption{Verified functional, security, and Moving-Target Defense test scenarios.}
+\label{tab:tests}
+\end{table}
+
+\end{document}
